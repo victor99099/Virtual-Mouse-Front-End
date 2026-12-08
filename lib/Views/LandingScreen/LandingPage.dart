@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../Support/SupportScreen.dart';
 import 'QRScanner.dart';
 
 class LandingPage extends StatefulWidget {
@@ -186,6 +187,19 @@ class _LandingPageState extends State<LandingPage>
                 ),
               ),
               Spacer(),
+              TextButton.icon(
+                key: const Key('landing_support'),
+                onPressed: () => Get.to(() => const SupportScreen()),
+                icon: Icon(Icons.support_agent,
+                    color: currentTheme.primaryColor, size: 20),
+                label: Text(
+                  "Support",
+                  style: TextStyle(
+                      fontSize: 14,
+                      color: currentTheme.primaryColor,
+                      fontWeight: FontWeight.bold),
+                ),
+              ),
               Text(
                 "Powered By Wahab",
                 style: TextStyle(
