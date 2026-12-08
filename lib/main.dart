@@ -2,22 +2,63 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_easyloading/flutter_easyloading.dart';
 import 'package:get/get.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:virtualmousemobile/Views/LandingScreen/LandingPage.dart';
 
+import 'Controllers/Ads.dart';
 import 'Controllers/Keys.dart';
+import 'services/Review.dart';
+import 'services/ops/ops_service.dart';
 import 'utils/Themes.dart';
 
 void main() async {
   Get.put(DrawingColorController());
   WidgetsFlutterBinding.ensureInitialized();
-  await MobileAds.instance.initialize();
+  try {
+    await OpsService.init();
+  } catch (_) {}
+  try {
+    await Review.init();
+  } catch (_) {}
   runApp(const MyApp());
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends StatefulWidget {
   const MyApp({super.key});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    Ops.track('app_open');
+    OpsService.instance?.startForeground();
+    AdsConsent.gatherAndInit();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final ops = OpsService.instance;
+    if (state == AppLifecycleState.paused) {
+      Review.paused();
+      ops?.stopForeground();
+    } else if (state == AppLifecycleState.resumed) {
+      Review.resumed();
+      AdsConsent.onResume();
+      ops?.startForeground();
+      ops?.retryQueuedFeedback(force: true);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

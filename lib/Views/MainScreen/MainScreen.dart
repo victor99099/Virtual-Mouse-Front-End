@@ -7,6 +7,8 @@ import 'package:virtualmousemobile/Views/Modes/PresentationMode.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../Controllers/Ads.dart';
+import '../../services/Review.dart';
+import '../Support/SupportScreen.dart';
 import '../Modes/JoyStickMode.dart';
 import '../Modes/TouchPasMode.dart';
 
@@ -59,6 +61,12 @@ class _MainControlScreenState extends State<MainControlScreen> {
     super.dispose();
   }
 
+  Future<void> _openMode(Widget Function() page) async {
+    await Get.to(page);
+    if (!mounted) return;
+    Review.onModeListReturned(stillValid: () => mounted);
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentTheme = Theme.of(context);
@@ -74,6 +82,14 @@ class _MainControlScreenState extends State<MainControlScreen> {
           elevation: 0,
           backgroundColor: Colors.transparent,
           automaticallyImplyLeading: false,
+          actions: [
+            IconButton(
+              key: const Key('support_button'),
+              tooltip: 'Support',
+              icon: Icon(Icons.support_agent, color: currentTheme.primaryColor),
+              onPressed: () => Get.to(() => const SupportScreen()),
+            ),
+          ],
           title: Center(
             child: Text(
               'Select Mode',
@@ -92,7 +108,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/TouchpadLogo.png",
               name: "Touchpad Mode",
               onTap: () {
-                Get.to(() => TouchpadModeScreen(channel: widget.channel));
+                _openMode(() => TouchpadModeScreen(channel: widget.channel));
               }),
           ModeBox(
               isPadded: true,
@@ -101,7 +117,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/JoystickLogo.png",
               name: "Joystick Mode",
               onTap: () {
-                Get.to(() => JoystickModeScreen(channel: widget.channel));
+                _openMode(() => JoystickModeScreen(channel: widget.channel));
               }),
           if (_nativeAdManager.isAdLoaded)
             Padding(
@@ -127,7 +143,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/PointerLogo.png",
               name: "Pointer Mode",
               onTap: () {
-                Get.to(() => PointerModeScreen(channel: widget.channel));
+                _openMode(() => PointerModeScreen(channel: widget.channel));
               }),
           ModeBox(
               isPadded: true,
@@ -136,7 +152,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/PresentationLogo.png",
               name: "Presentation Mode",
               onTap: () {
-                Get.to(() => PresentationModeScreen(channel: widget.channel));
+                _openMode(() => PresentationModeScreen(channel: widget.channel));
               }),
           if (_nativeAdManager2.isAdLoaded)
             Padding(
