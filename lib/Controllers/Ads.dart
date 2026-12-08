@@ -211,9 +211,22 @@ class NativeAdManager {
   bool get isAdLoaded => _isAdLoaded;
   NativeAd? get nativeAd => _nativeAd;
 
+  static const int _debugDelayMs = int.fromEnvironment('NATIVE1_DELAY_MS');
+
+  Duration get _debugDelay => kDebugMode
+      ? const Duration(milliseconds: _debugDelayMs)
+      : Duration.zero;
+
   void loadNativeAd(VoidCallback onAdLoaded) {
     _closed = false;
     _onAdLoaded = onAdLoaded;
+    if (_debugDelay > Duration.zero) {
+      _retryTimer = Timer(_debugDelay, () {
+        _retryTimer = null;
+        _start();
+      });
+      return;
+    }
     _start();
   }
 
@@ -231,7 +244,7 @@ class NativeAdManager {
       adUnitId: kDebugMode ? _testUnit : _liveUnit,
       listener: NativeAdListener(
         onAdLoaded: (ad) {
-          if (_closed) {
+          if (_closed || _isAdLoaded || !identical(_nativeAd, ad)) {
             ad.dispose();
             return;
           }
@@ -287,4 +300,7 @@ class NativeAdManager {
   }
 }
 
-class NativeAdManager2 extends NativeAdManager {}
+class NativeAdManager2 extends NativeAdManager {
+  @override
+  Duration get _debugDelay => Duration.zero;
+}

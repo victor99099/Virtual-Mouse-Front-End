@@ -102,6 +102,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
       body: ListView(
         children: [
           ModeBox(
+              key: const ValueKey('mode-touchpad'),
               isPadded: false,
               desc:
                   "Use your phone as a touchpad, just like a laptop touchpad.",
@@ -111,6 +112,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
                 _openMode(() => TouchpadModeScreen(channel: widget.channel));
               }),
           ModeBox(
+              key: const ValueKey('mode-joystick'),
               isPadded: true,
               desc:
                   "Hold your phone like a gamepad with a joystick, mouse buttons, and a keyboard for control.",
@@ -119,8 +121,10 @@ class _MainControlScreenState extends State<MainControlScreen> {
               onTap: () {
                 _openMode(() => JoystickModeScreen(channel: widget.channel));
               }),
-          if (_nativeAdManager.isAdLoaded)
+          if (_nativeAdManager.isAdLoaded &&
+              _nativeAdManager.nativeAd != null)
             Padding(
+              key: const ValueKey('native-ad-1'),
               padding: const EdgeInsets.all(8.0),
               child: Container(
                 width: Get.width,
@@ -137,6 +141,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               ),
             ),
           ModeBox(
+              key: const ValueKey('mode-pointer'),
               isPadded: true,
               desc:
                   "Move the cursor using your phone’s gyroscope by pointing it towards the screen.",
@@ -146,6 +151,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
                 _openMode(() => PointerModeScreen(channel: widget.channel));
               }),
           ModeBox(
+              key: const ValueKey('mode-presentation'),
               isPadded: true,
               desc:
                   "Control presentations: start, end, navigate slides, and draw on the screen with undo/redo options.",
@@ -154,8 +160,10 @@ class _MainControlScreenState extends State<MainControlScreen> {
               onTap: () {
                 _openMode(() => PresentationModeScreen(channel: widget.channel));
               }),
-          if (_nativeAdManager2.isAdLoaded)
+          if (_nativeAdManager2.isAdLoaded &&
+              _nativeAdManager2.nativeAd != null)
             Padding(
+              key: const ValueKey('native-ad-2'),
               padding: const EdgeInsets.all(8.0),
               child: Container(
                 width: Get.width,
