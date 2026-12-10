@@ -10,6 +10,9 @@ import 'Controllers/Keys.dart';
 import 'services/Review.dart';
 import 'services/ops/ops_service.dart';
 import 'utils/Themes.dart';
+import 'Views/Widgets/LostConnectionBanner.dart';
+import 'push/push_router.dart';
+import 'push/push_setup.dart';
 
 void main() async {
   Get.put(DrawingColorController());
@@ -21,6 +24,7 @@ void main() async {
     await Review.init();
   } catch (_) {}
   runApp(const MyApp());
+  unawaited(startPush(onDeeplink: (link) => unawaited(openPushLink(link))));
 }
 
 class MyApp extends StatefulWidget {
@@ -68,7 +72,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       theme: MyTheme.lightTheme(context),
       darkTheme: MyTheme.darkTheme(context),
       title: 'Virtual Mouse',
-      builder: EasyLoading.init(),
+      builder: (context, child) =>
+          LostConnectionOverlay(child: EasyLoading.init()(context, child)),
       home: const LandingPage(),
     );
   }

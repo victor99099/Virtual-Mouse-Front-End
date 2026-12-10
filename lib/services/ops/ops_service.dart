@@ -188,6 +188,11 @@ class OpsService {
     }
   }
 
+  Future<bool> postDevice(Map<String, dynamic> body) async {
+    final res = await _post('/v1/devices', body);
+    return res != null && res.statusCode >= 200 && res.statusCode < 300;
+  }
+
   Future<int> flush({bool force = false}) async {
     if (_flushing) {
       _flushAgain = true;
