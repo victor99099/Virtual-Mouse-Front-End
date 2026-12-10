@@ -8,6 +8,8 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../Controllers/Ads.dart';
 import '../../services/Review.dart';
+import '../../services/connection/pc_link.dart';
+import '../../push/push_setup.dart';
 import '../Support/SupportScreen.dart';
 import '../Modes/JoyStickMode.dart';
 import '../Modes/TouchPasMode.dart';
@@ -44,6 +46,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
         }
       });
     });
+    requestPermission();
     _nativeAdManager.loadNativeAd(() {
       if (mounted) setState(() {});
     });
@@ -57,12 +60,16 @@ class _MainControlScreenState extends State<MainControlScreen> {
     _isLoaded = false;
     _nativeAdManager.disposeAd();
     _nativeAdManager2.disposeAd();
+    PcConnection.release(widget.channel, byUser: true);
     widget.channel.sink.close();
     super.dispose();
   }
 
-  Future<void> _openMode(Widget Function() page) async {
+  Future<void> _openMode(String mode, Widget Function() page) async {
+    final link = PcConnection.of(widget.channel);
+    link?.enterMode(mode);
     await Get.to(page);
+    link?.leaveMode();
     if (!mounted) return;
     Review.onModeListReturned(stillValid: () => mounted);
   }
@@ -109,7 +116,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/TouchpadLogo.png",
               name: "Touchpad Mode",
               onTap: () {
-                _openMode(() => TouchpadModeScreen(channel: widget.channel));
+                _openMode('touchpad', () => TouchpadModeScreen(channel: widget.channel));
               }),
           ModeBox(
               key: const ValueKey('mode-joystick'),
@@ -119,7 +126,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/JoystickLogo.png",
               name: "Joystick Mode",
               onTap: () {
-                _openMode(() => JoystickModeScreen(channel: widget.channel));
+                _openMode('joystick', () => JoystickModeScreen(channel: widget.channel));
               }),
           if (_nativeAdManager.isAdLoaded &&
               _nativeAdManager.nativeAd != null)
@@ -148,7 +155,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/PointerLogo.png",
               name: "Pointer Mode",
               onTap: () {
-                _openMode(() => PointerModeScreen(channel: widget.channel));
+                _openMode('pointer', () => PointerModeScreen(channel: widget.channel));
               }),
           ModeBox(
               key: const ValueKey('mode-presentation'),
@@ -158,7 +165,7 @@ class _MainControlScreenState extends State<MainControlScreen> {
               img: "assets/PresentationLogo.png",
               name: "Presentation Mode",
               onTap: () {
-                _openMode(() => PresentationModeScreen(channel: widget.channel));
+                _openMode('presentation', () => PresentationModeScreen(channel: widget.channel));
               }),
           if (_nativeAdManager2.isAdLoaded &&
               _nativeAdManager2.nativeAd != null)

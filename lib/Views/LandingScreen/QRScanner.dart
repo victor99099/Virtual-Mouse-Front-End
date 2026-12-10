@@ -4,6 +4,9 @@ import 'package:get/get.dart';
 import 'package:barcode_scan2/barcode_scan2.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../../services/connection/pc_link.dart';
+import '../../services/ops/ops_service.dart';
+
 import '../../Controllers/Ads.dart';
 import '../MainScreen/MainScreen.dart';
 
@@ -19,6 +22,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
       List.generate(4, (_) => TextEditingController());
   WebSocketChannel? channel;
   bool isConnected = false;
+  PcLink? _pending;
 
   @override
   void initState() {
@@ -30,6 +34,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
     for (var ctrl in ipControllers) {
       ctrl.dispose();
     }
+    _pending?.release(byUser: false);
     super.dispose();
   }
 
@@ -55,7 +60,11 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
       InterstitialAdManager interstitialAdManager = InterstitialAdManager();
       interstitialAdManager.loadAd();
       EasyLoading.show();
-      channel = WebSocketChannel.connect(Uri.parse(code));
+      Ops.track('connect_tap', {'method': 'qr'});
+      final link = PcLink(uri: Uri.parse(code), method: 'qr');
+      if (link.channel == null) throw StateError('connect failed');
+      channel = link.channel;
+      PcConnection.adopt(link);
 
       Get.off(() => MainControlScreen(channel: channel!));
       setState(() {
@@ -85,6 +94,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
     print(ipAddress);
     for (int i = 0; i < ipControllers.length; i++) {
       if (ipControllers[i].text.isEmpty) {
+        Ops.track('connect_failure', {'method': 'manual', 'reason': 'empty_ip'});
         Get.snackbar("Error", "Please fill all IP address fields");
         return;
       }
@@ -92,18 +102,24 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
 
     try {
       EasyLoading.show();
-      channel = WebSocketChannel.connect(Uri.parse("ws://$ipAddress:8080"));
-      channel!.stream.listen(
-        (message) {
-          print("Connection successful: $message");
-          interstitialAdManager.showAd(() {});
+      Ops.track('connect_tap', {'method': 'manual'});
+      _pending?.release(byUser: false);
+      final link = PcLink(uri: Uri.parse("ws://$ipAddress:8080"), method: 'manual');
+      _pending = link;
+      link.greeted.then((ok) {
+        if (!ok || !identical(_pending, link)) return;
+        _pending = null;
+        channel = link.channel;
+        interstitialAdManager.showAd(() {});
 
+        if (mounted) {
           setState(() {
             isConnected = true;
           });
-          Get.off(() => MainControlScreen(channel: channel!));
-        },
-      );
+        }
+        PcConnection.adopt(link);
+        Get.off(() => MainControlScreen(channel: channel!));
+      });
       Future.delayed(Duration(milliseconds: 1200), () {
         if (isConnected == false) {
           Get.snackbar("Error", "Invalid IP address or connection failed");
