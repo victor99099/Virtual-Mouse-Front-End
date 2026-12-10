@@ -8,6 +8,7 @@ import 'package:virtualmousemobile/Views/LandingScreen/LandingPage.dart';
 import 'Controllers/Ads.dart';
 import 'Controllers/Keys.dart';
 import 'services/Review.dart';
+import 'services/ops/ops_background.dart';
 import 'services/ops/ops_service.dart';
 import 'utils/Themes.dart';
 import 'Views/Widgets/LostConnectionBanner.dart';
@@ -20,6 +21,7 @@ void main() async {
   try {
     await OpsService.init();
   } catch (_) {}
+  await OpsBackground.init();
   try {
     await Review.init();
   } catch (_) {}
@@ -53,6 +55,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final ops = OpsService.instance;
+    unawaited(OpsBackground.instance.onLifecycle(state));
     if (state == AppLifecycleState.paused) {
       Review.paused();
       ops?.stopForeground();

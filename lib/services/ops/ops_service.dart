@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'event_buffer.dart';
+import 'file_lock.dart';
 import 'json_file_store.dart';
 import 'ops_config.dart';
 import 'serial_runner.dart';
@@ -44,6 +45,8 @@ class DeviceMeta {
 
 enum FeedbackOutcome { sent, queued, rejected }
 
+enum _BatchOutcome { accepted, invalid, failed }
+
 class OpsService {
   static const String deviceIdKey = 'ops_device_id';
   static const int maxQueuedFeedback = 3;
@@ -60,6 +63,7 @@ class OpsService {
   final DateTime Function() _now;
   final EventBuffer buffer;
   final JsonFileStore _queueStore;
+  final FileLock _flushLock;
   final SerialQueue _feedbackSerial = SerialQueue();
   final Backoff _flushBackoff;
   final Backoff _retryBackoff;
@@ -91,6 +95,11 @@ class OpsService {
           JsonFileStore(File('${dir.path}/ops_events.json')),
           JsonFileStore(File('${dir.path}/ops_recent.json')),
           now: now,
+          lock: FileLock(File('${dir.path}/ops_events.lock')),
+        ),
+        _flushLock = FileLock(
+          File('${dir.path}/ops_flush.lock'),
+          stale: const Duration(minutes: 3),
         ),
         _queueStore = JsonFileStore(File('${dir.path}/ops_feedback.json')) {
     deviceId = _loadOrCreateDeviceId();
@@ -98,6 +107,12 @@ class OpsService {
   }
 
   static Future<OpsService> init() async {
+    final service = await create();
+    instance = service;
+    return service;
+  }
+
+  static Future<OpsService> create({bool loadMeta = true}) async {
     final prefs = await SharedPreferences.getInstance();
     String version = '';
     int build = 0;
@@ -106,17 +121,15 @@ class OpsService {
       version = info.version;
       build = int.tryParse(info.buildNumber) ?? 0;
     } catch (_) {}
-    final meta = await DeviceMeta.load();
+    final meta = loadMeta ? await DeviceMeta.load() : const DeviceMeta();
     final dir = await getApplicationSupportDirectory();
-    final service = OpsService(
+    return OpsService(
       prefs: prefs,
       dir: dir,
       appVersion: version,
       buildNumber: build,
       meta: meta,
     );
-    instance = service;
-    return service;
   }
 
   String _loadOrCreateDeviceId() {
@@ -193,6 +206,41 @@ class OpsService {
     return res != null && res.statusCode >= 200 && res.statusCode < 300;
   }
 
+  Future<_BatchOutcome> _sendBatch(List<OpsEvent> batch) async {
+    final res = await _post('/v1/events', {
+      ..._envelope(),
+      'events': batch.map((e) => e.toJson()).toList(),
+    });
+    if (res == null) return _BatchOutcome.failed;
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return _BatchOutcome.accepted;
+    }
+    if (res.statusCode == 400 || res.statusCode == 413) {
+      return _BatchOutcome.invalid;
+    }
+    return _BatchOutcome.failed;
+  }
+
+  Future<({int sent, bool completed})> _deliver(List<OpsEvent> batch) async {
+    final outcome = await _sendBatch(batch);
+    if (outcome == _BatchOutcome.accepted) {
+      await buffer.removeSent(batch);
+      return (sent: batch.length, completed: true);
+    }
+    if (outcome == _BatchOutcome.invalid) {
+      if (batch.length == 1) {
+        await buffer.removeSent(batch);
+        return (sent: 0, completed: true);
+      }
+      final mid = batch.length ~/ 2;
+      final first = await _deliver(batch.sublist(0, mid));
+      if (!first.completed) return first;
+      final second = await _deliver(batch.sublist(mid));
+      return (sent: first.sent + second.sent, completed: second.completed);
+    }
+    return (sent: 0, completed: false);
+  }
+
   Future<int> flush({bool force = false}) async {
     if (_flushing) {
       _flushAgain = true;
@@ -201,36 +249,35 @@ class OpsService {
     if (!force && !_flushBackoff.allowed(_now())) return 0;
     _flushing = true;
     var sent = 0;
+    var held = false;
     try {
+      held = await _flushLock.acquire();
+      if (!held) return 0;
+      await buffer.reload();
       do {
         _flushAgain = false;
         while (buffer.length > 0) {
-          final batch = buffer.peekBatch();
-          final res = await _post('/v1/events', {
-            ..._envelope(),
-            'events': batch.map((e) => e.toJson()).toList(),
-          });
-          if (res == null) {
+          final result = await _deliver(buffer.peekBatch());
+          sent += result.sent;
+          if (!result.completed) {
             _flushBackoff.failure(_now());
             break;
           }
-          final ok = res.statusCode >= 200 && res.statusCode < 300;
-          final invalid = res.statusCode == 400 || res.statusCode == 413;
-          if (ok || invalid) {
-            await buffer.removeFirst(batch.length);
-            _flushBackoff.success();
-            if (ok) sent += batch.length;
-          } else {
-            _flushBackoff.failure(_now());
-            break;
-          }
+          _flushBackoff.success();
         }
       } while (
           _flushAgain && buffer.length > 0 && _flushBackoff.allowed(_now()));
     } finally {
+      if (held) _flushLock.release();
       _flushing = false;
     }
     return sent;
+  }
+
+  Future<bool> drain() async {
+    await flush(force: true);
+    await buffer.reload();
+    return buffer.length == 0;
   }
 
   List<Map<String, dynamic>> _loadQueue() {

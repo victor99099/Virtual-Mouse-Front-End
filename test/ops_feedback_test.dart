@@ -217,6 +217,62 @@ void main() {
     expect(sizes, [50, 50, 20]);
   });
 
+  test('a 400 on a batch isolates the bad event and keeps the rest', () async {
+    final seen = <List<String>>[];
+    final s = make(MockClient((r) async {
+      final names = (jsonDecode(r.body)['events'] as List)
+          .map((e) => e['name'] as String)
+          .toList();
+      seen.add(names);
+      return names.contains('bad')
+          ? http.Response('bad', 400)
+          : http.Response('', 202);
+    }));
+    for (var i = 0; i < 10; i++) {
+      await s.track(i == 6 ? 'bad' : 'e$i');
+    }
+    expect(await s.flush(force: true), 9);
+    expect(s.buffer.length, 0);
+    final delivered = seen.where((n) => !n.contains('bad')).expand((n) => n);
+    expect(delivered.toSet(), {for (var i = 0; i < 10; i++) if (i != 6) 'e$i'});
+    expect(delivered.length, 9);
+  });
+
+  test('a lone event rejected with 413 is dropped', () async {
+    final s = make(MockClient((r) async => http.Response('big', 413)));
+    await s.track('only');
+    expect(await s.flush(force: true), 0);
+    expect(s.buffer.length, 0);
+  });
+
+  test('two services on one folder lose nothing and send nothing twice',
+      () async {
+    final sentNames = <String>[];
+    final client = MockClient((r) async {
+      for (final e in jsonDecode(r.body)['events'] as List) {
+        sentNames.add(e['name'] as String);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return http.Response('', 202);
+    });
+    final a = make(client);
+    final b = make(client);
+    for (var i = 0; i < 20; i++) {
+      await a.track('a$i');
+    }
+    final flushes = Future.wait([a.drain(), b.drain()]);
+    for (var i = 0; i < 20; i++) {
+      await a.track('late$i');
+    }
+    await flushes;
+    await a.drain();
+    await b.drain();
+    expect(sentNames.toSet().length, sentNames.length);
+    expect(sentNames.length, 40);
+    expect(a.buffer.length, 0);
+    expect(b.buffer.length, 0);
+  });
+
   group('SupportScreen', () {
     setUp(() {
       TestWidgetsFlutterBinding.ensureInitialized();

@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'file_lock.dart';
 import 'json_file_store.dart';
+import 'serial_runner.dart';
 
 class OpsEvent {
   final String name;
@@ -32,11 +34,14 @@ class EventBuffer {
   final JsonFileStore _bufferStore;
   final JsonFileStore _recentStore;
   final DateTime Function() _now;
+  final FileLock? _lock;
+  final SerialQueue _serial = SerialQueue();
   late List<OpsEvent> _events;
   late List<OpsEvent> _recent;
 
-  EventBuffer(this._bufferStore, this._recentStore, {DateTime Function()? now})
-      : _now = now ?? DateTime.now {
+  EventBuffer(this._bufferStore, this._recentStore, {DateTime Function()? now, FileLock? lock})
+      : _now = now ?? DateTime.now,
+        _lock = lock {
     _events = _load(_bufferStore);
     _recent = _load(_recentStore);
   }
@@ -53,12 +58,20 @@ class EventBuffer {
     }
   }
 
-  Future<void> _save() async {
-    await Future.wait([
-      _bufferStore.write(jsonEncode(_events.map((e) => e.toJson()).toList())),
-      _recentStore.write(jsonEncode(_recent.map((e) => e.toJson()).toList())),
-    ]);
-  }
+  Future<void> _saveEvents() =>
+      _bufferStore.write(jsonEncode(_events.map((e) => e.toJson()).toList()));
+
+  Future<void> _saveRecent() =>
+      _recentStore.write(jsonEncode(_recent.map((e) => e.toJson()).toList()));
+
+  Future<T> _exclusive<T>(Future<T> Function() task) => _serial.run(() {
+        final lock = _lock;
+        return lock == null ? task() : lock.synchronized(task);
+      });
+
+  Future<void> reload() => _exclusive(() async {
+        _events = _load(_bufferStore);
+      });
 
   int get length => _events.length;
 
@@ -72,21 +85,36 @@ class EventBuffer {
       safe = const {};
     }
     final event = OpsEvent(name, _now().toUtc(), Map<String, dynamic>.from(safe));
-    _events.add(event);
-    while (_events.length > maxEvents) {
-      _events.removeAt(0);
-    }
-    _recent.add(event);
-    while (_recent.length > maxRecent) {
-      _recent.removeAt(0);
-    }
-    await _save();
+    await _exclusive(() async {
+      _events = _load(_bufferStore);
+      _events.add(event);
+      while (_events.length > maxEvents) {
+        _events.removeAt(0);
+      }
+      _recent.add(event);
+      while (_recent.length > maxRecent) {
+        _recent.removeAt(0);
+      }
+      await Future.wait([_saveEvents(), _saveRecent()]);
+    });
   }
 
   List<OpsEvent> peekBatch() => _events.take(maxBatch).toList();
 
-  Future<void> removeFirst(int count) async {
-    _events = _events.skip(count).toList();
-    await _save();
-  }
+  Future<void> removeSent(List<OpsEvent> sent) => _exclusive(() async {
+        final pending = <String, int>{};
+        for (final e in sent) {
+          final key = jsonEncode(e.toJson());
+          pending[key] = (pending[key] ?? 0) + 1;
+        }
+        final fresh = _load(_bufferStore);
+        _events = fresh.where((e) {
+          final key = jsonEncode(e.toJson());
+          final left = pending[key] ?? 0;
+          if (left == 0) return true;
+          pending[key] = left - 1;
+          return false;
+        }).toList();
+        await _saveEvents();
+      });
 }
