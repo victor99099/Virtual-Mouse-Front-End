@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:virtualmousemobile/services/connection/pc_link.dart';
@@ -54,6 +55,7 @@ class FakeChannel extends StreamChannelMixin implements WebSocketChannel {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late FakeChannel fake;
   late List<MapEntry<String, Map<String, dynamic>>> events;
 
@@ -101,7 +103,8 @@ void main() {
     expect(events.single.value['reason'], 'refused');
   });
 
-  test('the PC closing after connect shows the lost banner with the mode', () async {
+  test('the PC closing after connect shows the lost banner with the mode',
+      () async {
     final link = make();
     PcConnection.adopt(link);
     fake.incoming.add('hi');
@@ -113,10 +116,14 @@ void main() {
     expect(PcConnection.lost.value, isTrue);
     final lost = events.firstWhere((e) => e.key == 'connection_lost');
     expect(lost.value['mode'], 'touchpad');
-    expect(events.map((e) => e.key), containsAllInOrder(['connect_success', 'mode_open', 'connection_lost']));
+    expect(
+        events.map((e) => e.key),
+        containsAllInOrder(
+            ['connect_success', 'mode_open', 'connection_lost']));
   });
 
-  test('leaving the mode list on purpose logs disconnect and no lost banner', () async {
+  test('leaving the mode list on purpose logs disconnect and no lost banner',
+      () async {
     final link = make();
     PcConnection.adopt(link);
     fake.incoming.add('hi');
@@ -144,4 +151,54 @@ void main() {
     expect(failureReason('Failed host lookup'), 'bad_host');
     expect(failureReason('odd'), 'error');
   });
+
+  testWidgets('leaving the mode list after a lost connection hides the banner',
+      (tester) async {
+    final link = make();
+    PcConnection.adopt(link);
+    fake.incoming.add('hi');
+    await tester.pump();
+    await fake.incoming.close();
+    await tester.pump();
+    final show = ValueNotifier(true);
+    await tester.pumpWidget(MaterialApp(
+      home: Stack(children: [
+        ValueListenableBuilder<bool>(
+          valueListenable: show,
+          builder: (_, on, __) =>
+              on ? _Releaser(channel: link.channel!) : const SizedBox(),
+        ),
+        ValueListenableBuilder<bool>(
+          valueListenable: PcConnection.lost,
+          builder: (_, lost, __) => Text(lost ? 'banner' : 'clear'),
+        ),
+      ]),
+    ));
+    expect(find.text('banner'), findsOneWidget);
+    show.value = false;
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('clear'), findsOneWidget);
+    expect(PcConnection.current.value, isNull);
+  });
+}
+
+class _Releaser extends StatefulWidget {
+  const _Releaser({required this.channel});
+
+  final WebSocketChannel channel;
+
+  @override
+  State<_Releaser> createState() => _ReleaserState();
+}
+
+class _ReleaserState extends State<_Releaser> {
+  @override
+  void dispose() {
+    PcConnection.release(widget.channel, byUser: true);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox();
 }

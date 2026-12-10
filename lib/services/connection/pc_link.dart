@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -190,7 +191,20 @@ class PcConnection {
     link.release(byUser: byUser);
     _detach?.call();
     _detach = null;
-    current.value = null;
-    lost.value = false;
+    void clear() {
+      if (!identical(current.value, link)) return;
+      current.value = null;
+      lost.value = false;
+    }
+
+    final binding = SchedulerBinding.instance;
+    final phase = binding.schedulerPhase;
+    if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks) {
+      clear();
+    } else {
+      binding.addPostFrameCallback((_) => clear());
+      binding.scheduleFrame();
+    }
   }
 }
