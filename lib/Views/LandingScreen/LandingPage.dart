@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../Support/SupportScreen.dart';
+import '../Widgets/ExitDialog.dart';
 import 'QRScanner.dart';
 
 class LandingPage extends StatefulWidget {
@@ -34,7 +35,8 @@ class _LandingPageState extends State<LandingPage>
   @override
   Widget build(BuildContext context) {
     final currentTheme = Theme.of(context);
-    return Scaffold(
+    return ExitGuard(
+      child: Scaffold(
       backgroundColor: currentTheme.canvasColor,
       body: Center(
         child: Padding(
@@ -211,6 +213,7 @@ class _LandingPageState extends State<LandingPage>
           ),
         ),
       ),
+    ),
     );
   }
 }
