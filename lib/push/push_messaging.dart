@@ -40,15 +40,22 @@ class FirebasePushMessaging implements PushMessaging {
 
   FirebaseMessaging get _messaging => _override ?? FirebaseMessaging.instance;
 
-  static PushMessage _map(RemoteMessage m) => PushMessage(
+  static PushMessage map(RemoteMessage m) => PushMessage(
     messageId: m.messageId,
-    title: m.notification?.title,
-    body: m.notification?.body,
+    title: m.notification?.title ?? _text(m.data['title']),
+    body: m.notification?.body ?? _text(m.data['body']),
     data: Map<String, dynamic>.from(m.data),
     imageUrl: pushImageUrl(
-      m.notification?.android?.imageUrl ?? m.notification?.apple?.imageUrl,
+      m.notification?.android?.imageUrl ??
+          m.notification?.apple?.imageUrl ??
+          _text(m.data['image']),
     ),
   );
+
+  static String? _text(Object? v) {
+    final s = v?.toString();
+    return s == null || s.isEmpty ? null : s;
+  }
 
   static Future<bool> ensureFirebase(FirebaseOptions options) async {
     if (Firebase.apps.isNotEmpty) return true;
@@ -76,15 +83,15 @@ class FirebasePushMessaging implements PushMessaging {
   Stream<String> get onTokenRefresh => _messaging.onTokenRefresh;
 
   @override
-  Stream<PushMessage> get onForeground => FirebaseMessaging.onMessage.map(_map);
+  Stream<PushMessage> get onForeground => FirebaseMessaging.onMessage.map(map);
 
   @override
   Stream<PushMessage> get onOpened =>
-      FirebaseMessaging.onMessageOpenedApp.map(_map);
+      FirebaseMessaging.onMessageOpenedApp.map(map);
 
   @override
   Future<PushMessage?> initialMessage() async {
     final message = await _messaging.getInitialMessage();
-    return message == null ? null : _map(message);
+    return message == null ? null : map(message);
   }
 }

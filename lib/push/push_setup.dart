@@ -1,4 +1,5 @@
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 import '../services/ops/ops_service.dart';
 import 'local_notifier.dart';
@@ -13,6 +14,7 @@ Future<PushService?> startPush({
   try {
     if (_service != null) return _service;
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
+    FirebaseMessaging.onBackgroundMessage(drawBackgroundPush);
     final service = PushService(
       messaging: FirebasePushMessaging(),
       notifier: FlutterLocalNotifier(),

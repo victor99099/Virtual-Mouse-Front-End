@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:virtualmousemobile/push/local_notifier.dart';
 import 'package:virtualmousemobile/push/push_messaging.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -36,14 +37,46 @@ void main() {
     expect(await loadPushPicture(null, client: ok), isNull);
   });
 
-  test('a picture shows as a big picture, no picture as plain text', () {
+  test('every push shows the full-colour app icon, a picture as a big picture', () {
     final withPic = pushDetails(Uint8List.fromList([1, 2, 3])).android!;
     expect(withPic.styleInformation, isA<BigPictureStyleInformation>());
-    expect(withPic.largeIcon, isNotNull);
     expect(withPic.icon, pushSmallIcon);
     expect(withPic.color, pushAccentColor);
     final plain = pushDetails(null).android!;
     expect(plain.styleInformation, isNull);
-    expect(plain.largeIcon, isNull);
+    for (final d in [withPic, plain]) {
+      expect(d.largeIcon, isA<DrawableResourceAndroidBitmap>());
+      expect((d.largeIcon! as DrawableResourceAndroidBitmap).data, pushLargeIcon);
+    }
+  });
+
+  test('a data-only push takes its text and picture from the data', () {
+    final m = FirebasePushMessaging.map(
+      const RemoteMessage(
+        messageId: 'm1',
+        data: {
+          'title': 'Hi',
+          'body': 'There',
+          'id': 'al_1',
+          'image': 'https://ops.deebugs.com/r/a.png',
+        },
+      ),
+    );
+    expect(m.title, 'Hi');
+    expect(m.body, 'There');
+    expect(m.imageUrl, 'https://ops.deebugs.com/r/a.png');
+    expect(m.data['id'], 'al_1');
+    final sys = FirebasePushMessaging.map(
+      const RemoteMessage(
+        notification: RemoteNotification(title: 'T', body: 'B'),
+        data: {'id': 'al_2'},
+      ),
+    );
+    expect(sys.title, 'T');
+    expect(sys.imageUrl, isNull);
+    final insecure = FirebasePushMessaging.map(
+      const RemoteMessage(data: {'title': 'x', 'image': 'http://x/a.png'}),
+    );
+    expect(insecure.imageUrl, isNull);
   });
 }

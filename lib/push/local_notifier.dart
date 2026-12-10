@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show Color;
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 
@@ -12,6 +13,15 @@ const pushChannelId = 'deebugs_general';
 const pushChannelName = 'General';
 const pushSmallIcon = 'ic_stat_mouse';
 const pushAccentColor = Color(0xFF38B13E);
+const pushLargeIcon = 'ic_push_large';
+
+@pragma('vm:entry-point')
+Future<void> drawBackgroundPush(RemoteMessage remote) async {
+  if (remote.notification != null) return;
+  final message = FirebasePushMessaging.map(remote);
+  if (message.title == null && message.body == null) return;
+  await FlutterLocalNotifier().show(message);
+}
 
 Future<Uint8List?> loadPushPicture(String? url, {http.Client? client}) async {
   if (url == null) return null;
@@ -33,7 +43,7 @@ Future<Uint8List?> loadPushPicture(String? url, {http.Client? client}) async {
 }
 
 NotificationDetails pushDetails(Uint8List? picture) {
-  final bitmap = picture == null ? null : ByteArrayAndroidBitmap(picture);
+  const appIcon = DrawableResourceAndroidBitmap(pushLargeIcon);
   return NotificationDetails(
     android: AndroidNotificationDetails(
       pushChannelId,
@@ -42,12 +52,12 @@ NotificationDetails pushDetails(Uint8List? picture) {
       priority: Priority.high,
       icon: pushSmallIcon,
       color: pushAccentColor,
-      largeIcon: bitmap,
-      styleInformation: bitmap == null
+      largeIcon: appIcon,
+      styleInformation: picture == null
           ? null
           : BigPictureStyleInformation(
-              bitmap,
-              largeIcon: bitmap,
+              ByteArrayAndroidBitmap(picture),
+              largeIcon: appIcon,
               hideExpandedLargeIcon: true,
             ),
     ),
