@@ -27,6 +27,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
   @override
   void initState() {
     super.initState();
+    InterstitialAdManager.instance.preload();
   }
 
   @override
@@ -84,8 +85,6 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
 
   void _connectManually() async {
     if (isThrottled) return;
-    InterstitialAdManager interstitialAdManager = InterstitialAdManager();
-    interstitialAdManager.loadAd();
     isThrottled = true;
     Future.delayed(Duration(seconds: 2), () {
       isThrottled = false;
@@ -107,10 +106,9 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
       final link = PcLink(uri: Uri.parse("ws://$ipAddress:8080"), method: 'manual');
       _pending = link;
       link.greeted.then((ok) {
-        if (!ok || !identical(_pending, link)) return;
+        if (!ok || isConnected || !identical(_pending, link)) return;
         _pending = null;
         channel = link.channel;
-        interstitialAdManager.showAd(() {});
 
         if (mounted) {
           setState(() {
@@ -118,7 +116,13 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
           });
         }
         PcConnection.adopt(link);
-        Get.off(() => MainControlScreen(channel: channel!));
+        final connected = channel!;
+        InterstitialAdManager.instance.showWhenReady(
+          canShow: () => mounted,
+          onDone: () {
+            if (mounted) Get.off(() => MainControlScreen(channel: connected));
+          },
+        );
       });
       Future.delayed(Duration(milliseconds: 1200), () {
         if (isConnected == false) {
