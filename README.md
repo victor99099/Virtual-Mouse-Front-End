@@ -1,16 +1,19 @@
-# virtualmousemobile
+# Virtual Mouse: phone as a mouse for your PC
 
-A new Flutter project.
+Virtual Mouse turns your Android phone into a wireless mouse, touchpad and keyboard for your Windows PC. Pair with a QR code over Wi-Fi and control the cursor, scroll, click, type and present from your couch.
 
-## Getting Started
+- Website and PC app download: https://virtual-mouse.deebugs.com
+- Get it on Google Play: https://play.google.com/store/apps/details?id=com.wahab.virtualmousemobile
 
-This project is a starting point for a Flutter application.
+## Features
 
-A few resources to get you started if this is your first Flutter project:
+- Touchpad with tap to click, two-finger scroll and right click
+- Joystick mode with an on-screen keyboard
+- Gyroscope (air mouse) mode
+- QR code pairing with the free Windows companion app
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+## Built with
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Flutter (this repository is the Android app). The Windows companion app lives in [Virtual-Mouse](https://github.com/victor99099/Virtual-Mouse).
+
+Made by [Deebugs](https://deebugs.com). Support: contact@deebugs.com
