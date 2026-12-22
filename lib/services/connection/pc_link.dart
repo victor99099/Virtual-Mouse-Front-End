@@ -29,6 +29,7 @@ String failureReason(Object? error) {
     return 'bad_host';
   if (text.contains('network is down') || text.contains('network'))
     return 'network';
+  if (text.contains('not upgraded')) return 'not_pc_app';
   return 'error';
 }
 
@@ -40,6 +41,7 @@ class PcLink {
     EventSink? events,
     DateTime Function()? now,
     this.greetTimeout = const Duration(seconds: 5),
+    this.extra = const {},
   })  : _events = events ?? opsEvent,
         _now = now ?? DateTime.now {
     _startedAt = _now();
@@ -63,6 +65,7 @@ class PcLink {
   final Uri uri;
   final String method;
   final Duration greetTimeout;
+  final Map<String, dynamic> extra;
   final EventSink _events;
   final DateTime Function() _now;
 
@@ -74,6 +77,7 @@ class PcLink {
   late final DateTime _startedAt;
   DateTime? _connectedAt;
   String? mode;
+  String? failure;
   bool _released = false;
 
   Future<bool> get greeted => _greeted.future;
@@ -88,6 +92,7 @@ class PcLink {
     _events('connect_success', {
       'method': method,
       'ms': _now().difference(_startedAt).inMilliseconds,
+      ...extra,
     });
     if (!_greeted.isCompleted) _greeted.complete(true);
   }
@@ -111,8 +116,9 @@ class PcLink {
   void _fail(String reason) {
     if (state.value != LinkState.connecting) return;
     _timer?.cancel();
+    failure = reason;
     state.value = LinkState.failed;
-    _events('connect_failure', {'method': method, 'reason': reason});
+    _events('connect_failure', {'method': method, 'reason': reason, ...extra});
     if (!_greeted.isCompleted) _greeted.complete(false);
     _closeQuietly();
   }

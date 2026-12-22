@@ -65,7 +65,7 @@ class _LostConnectionBannerState extends State<LostConnectionBanner> {
     if (old?.channel != null)
       PcConnection.release(old!.channel!, byUser: false);
     Get.until((route) => route.isFirst);
-    Get.to(() => const QRScannerScreen());
+    Get.to(() => const QRScannerScreen(from: 'lost'));
   }
 
   @override
