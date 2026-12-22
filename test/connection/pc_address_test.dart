@@ -124,10 +124,9 @@ void main() {
     });
 
     test('timeout points at Windows Firewall', () {
-      expect(messageFor('timeout').body,
-          startsWith('Make sure the Virtual Mouse app is open'));
-      expect(messageFor('timeout').body, contains('Firewall'));
-      expect(messageFor('timeout').body, contains('Node.js JavaScript Runtime'));
+      expect(messageFor('timeout').body, startsWith('Open Virtual Mouse on the PC'));
+      expect(messageFor('timeout').body, contains('Windows Firewall'));
+      expect(firewallTip, contains('Node.js JavaScript Runtime'));
       expect(messageFor('timeout').showHelp, isTrue);
     });
 
@@ -136,12 +135,12 @@ void main() {
       for (final r in ['unreachable', 'timeout', 'no_answer']) {
         final other = messageFor(r,
             sameNetwork: false, phoneSubnet: '192.168.0', pcSubnet: '192.168.18');
-        expect(other.title, contains('different Wi-Fi networks'), reason: r);
+        expect(other.title, contains('Not on the same Wi-Fi'), reason: r);
         expect(other.body, contains('192.168.0.x'));
         expect(other.body, contains('192.168.18.x'));
       }
       expect(messageFor('refused', sameNetwork: false).title,
-          contains('isn\'t running'));
+          contains('isn\'t open'));
       expect(messageFor('timeout', sameNetwork: true).title,
           contains('didn\'t answer'));
       expect(messageFor('unreachable', sameNetwork: true).title,

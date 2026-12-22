@@ -115,83 +115,63 @@ ConnectMessage messageFor(
   const networkReasons = ['timeout', 'no_answer', 'unreachable', 'network'];
   if (networkReasons.contains(reason) && onWifi && sameNetwork == false) {
     return ConnectMessage(
-      'Your phone and PC seem to be on different Wi-Fi networks',
-      'Your phone is on ${phoneSubnet ?? 'one network'}.x and the PC address is on ${pcSubnet != null ? '$pcSubnet.x' : 'another'}. Connect both to the same Wi-Fi (some homes have two, like "Home" and "Home 1st Floor"), then try again.',
+      'Not on the same Wi-Fi',
+      'Phone is on ${phoneSubnet ?? '?'}.x, PC is on ${pcSubnet ?? '?'}.x. Join the same Wi-Fi on both.',
       showHelp: true,
     );
   }
   switch (reason) {
     case 'empty_ip':
       return const ConnectMessage(
-        'Type the IP address',
-        'Open Virtual Mouse on your PC. It shows "Your IP", for example 192.168.1.5. Type that here.',
-      );
+          'Type the IP address', 'Use the IP your PC app shows, like 192.168.1.5.');
     case 'bad_format':
     case 'bad_host':
       return const ConnectMessage(
-        'That IP doesn\'t look right',
-        'Type it exactly as the PC app shows it, with dots, for example 192.168.1.5.',
-      );
+          'That IP doesn\'t look right', 'Type it like 192.168.1.5.');
     case 'refused':
-      return const ConnectMessage(
-        'Virtual Mouse isn\'t running on that PC',
-        'Your PC answered, but the Virtual Mouse app isn\'t open on it. Open it on the PC, wait for the QR code, then try again. Also check the IP matches the one the PC app shows.',
-        showHelp: true,
-      );
+      return const ConnectMessage('Virtual Mouse isn\'t open on that PC',
+          'Open it on the PC, then try again.',
+          showHelp: true);
     case 'timeout':
     case 'no_answer':
-      return const ConnectMessage(
-        'Your PC didn\'t answer',
-        'Make sure the Virtual Mouse app is open on your PC. If it is, Windows Firewall is probably blocking it. $firewallTip Also check the IP matches the PC app.',
-        showHelp: true,
-      );
+      return const ConnectMessage('Your PC didn\'t answer',
+          'Open Virtual Mouse on the PC. If it\'s open, Windows Firewall may be blocking it.',
+          showHelp: true);
     case 'unreachable':
     case 'network':
       if (!onWifi) return noWifiMessage;
-      return const ConnectMessage(
-        'Can\'t reach that address',
-        'Check the IP matches the PC app, and that your phone and PC are on the same Wi-Fi (not mobile data or a guest network).',
-        showHelp: true,
-      );
+      return const ConnectMessage('Can\'t reach that address',
+          'Check the IP and that both are on the same Wi-Fi.',
+          showHelp: true);
     case 'not_pc_app':
     case 'error':
-      return const ConnectMessage(
-        'That isn\'t the Virtual Mouse PC app',
-        'Something else answered at that address, maybe your router. Type the IP shown in the Virtual Mouse app on your PC.',
-        showHelp: true,
-      );
+      return const ConnectMessage('That isn\'t the Virtual Mouse PC app',
+          'Use the IP shown in the Virtual Mouse app on your PC.',
+          showHelp: true);
     case 'not_pc_code':
-      return const ConnectMessage(
-        'This QR code isn\'t from Virtual Mouse',
-        'Open the Virtual Mouse app on your PC and scan the QR code it shows. Don\'t have it yet? Get it free from virtual-mouse.deebugs.com.',
-        showHelp: true,
-      );
+      return const ConnectMessage('Wrong QR code',
+          'Scan the code shown in the Virtual Mouse app on your PC.',
+          showHelp: true);
     case 'camera_denied':
-      return const ConnectMessage(
-        'Camera access is off',
-        'Allow camera access for Virtual Mouse in your phone\'s Settings to scan, or type the IP instead.',
-      );
+      return const ConnectMessage('Camera access is off',
+          'Allow the camera in Settings, or type the IP.');
     case 'scan_error':
       return const ConnectMessage(
-        'The scanner didn\'t open',
-        'Try again, or type the IP shown in the PC app instead.',
-      );
+          'The scanner didn\'t open', 'Try again, or type the IP.');
     default:
-      return const ConnectMessage(
-        'Couldn\'t connect',
-        'Check the Virtual Mouse app is open on your PC and both are on the same Wi-Fi, then try again.',
-        showHelp: true,
-      );
+      return const ConnectMessage('Couldn\'t connect',
+          'Open Virtual Mouse on your PC and use the same Wi-Fi.',
+          showHelp: true);
   }
 }
 
 const ConnectMessage noWifiMessage = ConnectMessage(
-  'Your phone isn\'t on Wi-Fi',
-  'Turn on Wi-Fi and join the same network as your PC. Mobile data can\'t reach your PC.',
+  'Turn on Wi-Fi',
+  'Join the same Wi-Fi as your PC. Mobile data can\'t reach it.',
 );
 
 const ConnectMessage noPcFoundMessage = ConnectMessage(
-  'No PC found on this Wi-Fi',
-  'Open the Virtual Mouse app on your PC. Still nothing? Windows Firewall may be blocking it, or the PC is on another network. You can also scan the QR code or type the IP.',
+  'No PC found',
+  'Open Virtual Mouse on your PC, then search again.',
   showHelp: true,
 );

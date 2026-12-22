@@ -155,7 +155,15 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> showIp(WidgetTester tester) async {
+    if (find.byKey(const Key('ip_field')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('type_ip')));
+      await tester.pump();
+    }
+  }
+
   Future<void> typeIp(WidgetTester tester, String ip) async {
+    await showIp(tester);
     await tester.enterText(find.byKey(const Key('ip_field')), ip);
     await tester.tap(find.byKey(const Key('ip_connect')));
     await tester.pump(const Duration(milliseconds: 50));
@@ -200,7 +208,7 @@ void main() {
     pcs = [];
     await open(tester);
     expect(find.byKey(const Key('search_none')), findsOneWidget);
-    expect(find.text('No PC found on this Wi-Fi'), findsOneWidget);
+    expect(find.text('No PC found'), findsOneWidget);
     pcs = ['192.168.18.10'];
     await tester.tap(find.byKey(const Key('search_again')));
     await tester.pumpAndSettle();
@@ -219,7 +227,7 @@ void main() {
     lan = [];
     await open(tester);
     expect(find.byKey(const Key('search_no_wifi')), findsOneWidget);
-    expect(find.text('Your phone isn\'t on Wi-Fi'), findsOneWidget);
+    expect(find.text('Turn on Wi-Fi'), findsOneWidget);
     expect(last('discovery_result')!['wifi'], isFalse);
   });
 
@@ -239,7 +247,7 @@ void main() {
     reach = 'refused';
     await open(tester);
     await typeIp(tester, '192.168.18.10');
-    expect(find.text('Virtual Mouse isn\'t running on that PC'), findsOneWidget);
+    expect(find.text('Virtual Mouse isn\'t open on that PC'), findsOneWidget);
     expect(last('connect_failure'), {
       'method': 'manual',
       'reason': 'refused',
@@ -256,10 +264,10 @@ void main() {
     await open(tester);
     await typeIp(tester, '192.168.18.10');
     expect(find.text('Your PC didn\'t answer'), findsOneWidget);
-    expect(find.textContaining('Node.js JavaScript Runtime'), findsOneWidget);
     await tester.tap(find.byKey(const Key('error_help')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('connect_help_sheet')), findsOneWidget);
+    expect(find.textContaining('Node.js JavaScript Runtime'), findsOneWidget);
     expect(last('help_open'), {'from': 'error'});
   });
 
@@ -267,10 +275,8 @@ void main() {
     reach = 'unreachable';
     await open(tester);
     await typeIp(tester, '10.0.0.7');
-    expect(
-        find.text('Your phone and PC seem to be on different Wi-Fi networks'),
-        findsOneWidget);
-    expect(find.textContaining('192.168.18.x and the PC address is on 10.0.0.x'),
+    expect(find.text('Not on the same Wi-Fi'), findsOneWidget);
+    expect(find.textContaining('Phone is on 192.168.18.x, PC is on 10.0.0.x'),
         findsOneWidget);
     expect(last('connect_failure')!['same_network'], isFalse);
   });
@@ -281,9 +287,7 @@ void main() {
     reach = 'timeout';
     await open(tester);
     await typeIp(tester, '192.168.18.10');
-    expect(
-        find.text('Your phone and PC seem to be on different Wi-Fi networks'),
-        findsOneWidget);
+    expect(find.text('Not on the same Wi-Fi'), findsOneWidget);
     expect(last('connect_failure')!['same_network'], isFalse);
     expect(last('connect_failure')!['reason'], 'timeout');
   });
@@ -343,7 +347,7 @@ void main() {
     await open(tester);
     await tester.tap(find.byKey(const Key('scan_qr')));
     await tester.pumpAndSettle();
-    expect(find.text('This QR code isn\'t from Virtual Mouse'), findsOneWidget);
+    expect(find.text('Wrong QR code'), findsOneWidget);
     expect(last('connect_failure'),
         {'method': 'qr', 'reason': 'not_pc_code', 'kind': 'web'});
     expect(dialed, isEmpty);
@@ -394,8 +398,48 @@ void main() {
   testWidgets('last PC address is filled in', (tester) async {
     SharedPreferences.setMockInitialValues({lastPcKey: '192.168.18.10'});
     await open(tester);
+    await showIp(tester);
     final field = tester.widget<TextField>(find.byKey(const Key('ip_field')));
     expect(field.controller!.text, '192.168.18.10');
+  });
+
+  testWidgets('same Wi-Fi rule is shown and the IP box starts hidden',
+      (tester) async {
+    await open(tester);
+    expect(find.text('Phone and PC must be on the same Wi-Fi'), findsOneWidget);
+    expect(find.byKey(const Key('ip_field')), findsNothing);
+    expect(find.byKey(const Key('scan_qr')), findsOneWidget);
+    expect(find.text('Need help?'), findsOneWidget);
+  });
+
+  testWidgets('input mistakes close with OK', (tester) async {
+    await open(tester);
+    await typeIp(tester, '');
+    expect(find.text('OK'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('error_retry')));
+    await tester.pump();
+    expect(find.byKey(const Key('connect_error')), findsNothing);
+    expect(find.byKey(const Key('search_found')), findsOneWidget);
+  });
+
+  testWidgets('network errors offer Search again', (tester) async {
+    reach = 'refused';
+    await open(tester);
+    await typeIp(tester, '192.168.18.10');
+    expect(find.text('Search again'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('error_retry')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search_found')), findsOneWidget);
+    expect(names().where((n) => n == 'discovery_start').length, 2);
+  });
+
+  testWidgets('no PC found offers the PC app link', (tester) async {
+    pcs = [];
+    await open(tester);
+    await tester.tap(find.byKey(const Key('get_pc_app')));
+    await tester.pump();
+    expect(shared.single, contains('virtual-mouse.deebugs.com'));
+    expect(last('pc_app_link'), {'action': 'share', 'from': 'connect'});
   });
 
   testWidgets('screen source is tracked', (tester) async {
