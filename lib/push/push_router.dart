@@ -32,5 +32,5 @@ Future<void> openPushLink(String link) async {
   }
   Get.until((route) => route.isFirst);
   if (target.kind == PushLinkKind.support) Get.to(() => const SupportScreen());
-  if (target.kind == PushLinkKind.connect) Get.to(() => const QRScannerScreen());
+  if (target.kind == PushLinkKind.connect) Get.to(() => const QRScannerScreen(from: 'push'));
 }

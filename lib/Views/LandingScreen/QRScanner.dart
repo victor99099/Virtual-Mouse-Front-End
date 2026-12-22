@@ -1,448 +1,410 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_easyloading/flutter_easyloading.dart';
-import 'package:get/get.dart';
+import 'dart:async';
+
 import 'package:barcode_scan2/barcode_scan2.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../../Controllers/Ads.dart';
+import '../../services/connection/pc_address.dart';
+import '../../services/connection/pc_discovery.dart';
 import '../../services/connection/pc_link.dart';
 import '../../services/ops/ops_service.dart';
-
-import '../../Controllers/Ads.dart';
 import '../MainScreen/MainScreen.dart';
+import 'ConnectHelp.dart';
+
+class ConnectDeps {
+  ConnectDeps._();
+
+  static PcDiscovery Function() discovery = () => PcDiscovery();
+  static Reach reach = reachPc;
+  static LanAddresses lan = phoneLanAddresses;
+  static ChannelFactory? channel;
+  static Future<ScanResult> Function() scan = () => BarcodeScanner.scan();
+  static InterstitialAdManager Function() qrAd = () => InterstitialAdManager();
+  static InterstitialAdManager Function() connectAd =
+      () => InterstitialAdManager.instance;
+  static void Function(WebSocketChannel channel) openModes =
+      (channel) => Get.off(() => MainControlScreen(channel: channel));
+
+  static void reset() {
+    discovery = () => PcDiscovery();
+    reach = reachPc;
+    lan = phoneLanAddresses;
+    channel = null;
+    scan = () => BarcodeScanner.scan();
+    qrAd = () => InterstitialAdManager();
+    connectAd = () => InterstitialAdManager.instance;
+    openModes = (channel) => Get.off(() => MainControlScreen(channel: channel));
+  }
+}
+
+const String lastPcKey = 'last_pc_address';
+
+enum SearchState { searching, found, none, noWifi }
 
 class QRScannerScreen extends StatefulWidget {
-  const QRScannerScreen({super.key});
+  const QRScannerScreen({super.key, this.from = 'landing'});
+
+  final String from;
 
   @override
-  _QRScannerScreenState createState() => _QRScannerScreenState();
+  State<QRScannerScreen> createState() => _QRScannerScreenState();
 }
 
 class _QRScannerScreenState extends State<QRScannerScreen> {
-  final List<TextEditingController> ipControllers =
-      List.generate(4, (_) => TextEditingController());
+  final TextEditingController ipController = TextEditingController();
   WebSocketChannel? channel;
   bool isConnected = false;
   PcLink? _pending;
+  PcDiscovery? _discovery;
+  SearchState _search = SearchState.searching;
+  List<String> _found = [];
+  List<String> _phone = [];
+  ConnectMessage? _error;
+  String? _connectingTo;
 
   @override
   void initState() {
     super.initState();
     InterstitialAdManager.instance.preload();
+    Ops.track('connect_screen_open', {'from': widget.from});
+    _loadLast();
+    _discover();
   }
 
   @override
   void dispose() {
-    for (var ctrl in ipControllers) {
-      ctrl.dispose();
-    }
+    ipController.dispose();
+    _discovery?.cancel();
     _pending?.release(byUser: false);
     super.dispose();
   }
 
-  Future<void> _scanQRCode() async {
+  Future<void> _loadLast() async {
     try {
-      var result = await BarcodeScanner.scan();
-
-      if (result.rawContent.isNotEmpty) {
-        _onDetect(result.rawContent);
+      final prefs = await SharedPreferences.getInstance();
+      final last = prefs.getString(lastPcKey);
+      if (last != null && ipController.text.isEmpty && mounted) {
+        ipController.text = last;
       }
-    } catch (e) {
-      print("Scan error: $e");
-      Get.snackbar("Error", "Failed to scan QR code");
-    }
+    } catch (_) {}
   }
 
-  void _onDetect(String code) async {
-    print("QR Code Detected: $code");
-
-    if (isConnected) return;
-
+  Future<void> _saveLast(Uri uri) async {
     try {
-      InterstitialAdManager interstitialAdManager = InterstitialAdManager();
-      interstitialAdManager.loadAd();
-      EasyLoading.show();
-      Ops.track('connect_tap', {'method': 'qr'});
-      final link = PcLink(uri: Uri.parse(code), method: 'qr');
-      if (link.channel == null) throw StateError('connect failed');
-      channel = link.channel;
-      PcConnection.adopt(link);
-
-      Get.off(() => MainControlScreen(channel: channel!));
-      setState(() {
-        isConnected = true;
-      });
-      Future.delayed(Duration(seconds: 2), () {
-        interstitialAdManager.showAd(() {});
-      });
-    } catch (e) {
-      Get.snackbar("Error", "Invalid QR code or connection failed");
-    } finally {
-      EasyLoading.dismiss();
-    }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          lastPcKey, uri.port == pcPort ? uri.host : '${uri.host}:${uri.port}');
+    } catch (_) {}
   }
 
-  bool isThrottled = false;
-
-  void _connectManually() async {
-    if (isThrottled) return;
-    isThrottled = true;
-    Future.delayed(Duration(seconds: 2), () {
-      isThrottled = false;
+  Future<void> _discover() async {
+    _discovery?.cancel();
+    final discovery = ConnectDeps.discovery();
+    _discovery = discovery;
+    setState(() {
+      _search = SearchState.searching;
+      _found = [];
     });
-    String ipAddress = ipControllers.map((c) => c.text).join('.').trim();
-    print(ipAddress);
-    for (int i = 0; i < ipControllers.length; i++) {
-      if (ipControllers[i].text.isEmpty) {
-        Ops.track('connect_failure', {'method': 'manual', 'reason': 'empty_ip'});
-        Get.snackbar("Error", "Please fill all IP address fields");
-        return;
-      }
+    Ops.track('discovery_start', {'from': widget.from});
+    final result = await discovery.run();
+    if (!mounted || !identical(_discovery, discovery)) return;
+    _phone = result.phoneAddresses;
+    Ops.track('discovery_result', {
+      'found': result.found.length,
+      'wifi': result.onWifi,
+      'other_open': result.otherOpen,
+      'ms': result.elapsed.inMilliseconds,
+    });
+    setState(() {
+      _found = result.found;
+      _search = !result.onWifi
+          ? SearchState.noWifi
+          : result.found.isEmpty
+              ? SearchState.none
+              : SearchState.found;
+    });
+  }
+
+  bool get _busy => _connectingTo != null;
+
+  void _showError(ConnectMessage message) {
+    if (!mounted) return;
+    setState(() {
+      _error = message;
+      _connectingTo = null;
+    });
+  }
+
+  Future<void> _connect(Uri uri, String method) async {
+    if (_busy || isConnected) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final qrAd = method == 'qr' ? ConnectDeps.qrAd() : null;
+    qrAd?.loadAd();
+    setState(() {
+      _error = null;
+      _connectingTo = uri.host;
+    });
+    Ops.track('connect_tap', {'method': method});
+    if (_phone.isEmpty) _phone = await ConnectDeps.lan();
+    final phoneNet = _phone.isEmpty ? null : subnetOf(_phone.first);
+    final bool? sameNetwork = isIpv4(uri.host) && _phone.isNotEmpty
+        ? _phone.any((a) => subnetOf(a) == subnetOf(uri.host))
+        : null;
+    final extra = <String, dynamic>{
+      'wifi': _phone.isNotEmpty,
+      if (sameNetwork != null) 'same_network': sameNetwork,
+    };
+    ConnectMessage messageOf(String reason) => messageFor(reason,
+        onWifi: _phone.isNotEmpty,
+        sameNetwork: sameNetwork,
+        phoneSubnet: phoneNet,
+        pcSubnet: subnetOf(uri.host));
+
+    final reached =
+        await ConnectDeps.reach(uri.host, uri.port, const Duration(seconds: 3));
+    if (!mounted) return;
+    if (reached != null) {
+      Ops.track('connect_failure',
+          {'method': method, 'reason': reached, 'stage': 'tcp', ...extra});
+      _showError(messageOf(reached));
+      return;
     }
 
+    _pending?.release(byUser: false);
+    final link = PcLink(
+      uri: uri,
+      method: method,
+      factory: ConnectDeps.channel,
+      extra: {'stage': 'ws', ...extra},
+    );
+    _pending = link;
+    final ok = await link.greeted;
+    if (!identical(_pending, link)) return;
+    if (!ok || !mounted || isConnected) {
+      if (mounted && !ok) _showError(messageOf(link.failure ?? 'error'));
+      return;
+    }
+    _pending = null;
+    channel = link.channel;
+    PcConnection.adopt(link);
+    unawaited(_saveLast(uri));
+    setState(() {
+      isConnected = true;
+      _connectingTo = null;
+    });
+    final connected = channel!;
+    if (qrAd != null) {
+      ConnectDeps.openModes(connected);
+      Future.delayed(const Duration(seconds: 2), () {
+        qrAd.showAd(() {});
+      });
+      return;
+    }
+    ConnectDeps.connectAd().showWhenReady(
+      canShow: () => mounted,
+      onDone: () {
+        if (mounted) ConnectDeps.openModes(connected);
+      },
+    );
+  }
+
+  void _connectManually() {
+    if (_busy) return;
+    final text = ipController.text.trim();
+    if (text.isEmpty) {
+      Ops.track('connect_failure', {'method': 'manual', 'reason': 'empty_ip'});
+      _showError(messageFor('empty_ip'));
+      return;
+    }
+    final uri = parsePcAddress(text);
+    if (uri == null) {
+      Ops.track(
+          'connect_failure', {'method': 'manual', 'reason': 'bad_format'});
+      _showError(messageFor('bad_format'));
+      return;
+    }
+    _connect(uri, 'manual');
+  }
+
+  Future<void> _scanQRCode() async {
+    if (_busy) return;
+    if (_error != null) setState(() => _error = null);
+    ScanResult result;
     try {
-      EasyLoading.show();
-      Ops.track('connect_tap', {'method': 'manual'});
-      _pending?.release(byUser: false);
-      final link = PcLink(uri: Uri.parse("ws://$ipAddress:8080"), method: 'manual');
-      _pending = link;
-      link.greeted.then((ok) {
-        if (!ok || isConnected || !identical(_pending, link)) return;
-        _pending = null;
-        channel = link.channel;
-
-        if (mounted) {
-          setState(() {
-            isConnected = true;
-          });
-        }
-        PcConnection.adopt(link);
-        final connected = channel!;
-        InterstitialAdManager.instance.showWhenReady(
-          canShow: () => mounted,
-          onDone: () {
-            if (mounted) Get.off(() => MainControlScreen(channel: connected));
-          },
-        );
-      });
-      Future.delayed(Duration(milliseconds: 1200), () {
-        if (isConnected == false) {
-          Get.snackbar("Error", "Invalid IP address or connection failed");
-        }
-      });
-    } catch (e) {
-      Get.snackbar("Error", "Invalid IP address or connection failed");
-    } finally {
-      EasyLoading.dismiss();
+      result = await ConnectDeps.scan();
+    } on PlatformException catch (e) {
+      final reason = e.code == BarcodeScanner.cameraAccessDenied
+          ? 'camera_denied'
+          : 'scan_error';
+      Ops.track('connect_failure', {'method': 'qr', 'reason': reason});
+      _showError(messageFor(reason));
+      return;
+    } catch (_) {
+      Ops.track('connect_failure', {'method': 'qr', 'reason': 'scan_error'});
+      _showError(messageFor('scan_error'));
+      return;
     }
+    if (!mounted) return;
+    if (result.type == ResultType.Cancelled) {
+      Ops.track('qr_scan', {'result': 'cancelled'});
+      return;
+    }
+    if (result.type == ResultType.Error) {
+      Ops.track('connect_failure', {'method': 'qr', 'reason': 'scan_error'});
+      _showError(messageFor('scan_error'));
+      return;
+    }
+    final uri = parseQrCode(result.rawContent);
+    if (uri == null) {
+      Ops.track('connect_failure', {
+        'method': 'qr',
+        'reason': 'not_pc_code',
+        'kind': qrKind(result.rawContent),
+      });
+      _showError(messageFor('not_pc_code'));
+      return;
+    }
+    await _connect(uri, 'qr');
   }
 
   @override
   Widget build(BuildContext context) {
-    final currentTheme = Theme.of(context);
+    final theme = Theme.of(context);
+    final green = theme.primaryColor;
     return Scaffold(
       appBar: AppBar(
-          iconTheme: IconThemeData(color: currentTheme.primaryColor),
-          elevation: 0,
-          backgroundColor: Colors.transparent,
-          automaticallyImplyLeading: true,
-          title: Text(
-            'Scan or Enter IP Manually',
-            style: TextStyle(
-                fontSize: 20,
-                color: currentTheme.primaryColor,
-                fontWeight: FontWeight.bold),
-          )),
-      body: SizedBox(
-        width: Get.width,
-        height: Get.height,
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
+        iconTheme: IconThemeData(color: green),
+        elevation: 0,
+        backgroundColor: Colors.transparent,
+        title: Text(
+          'Connect to your PC',
+          style: TextStyle(
+              fontSize: 20, color: green, fontWeight: FontWeight.bold),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('connect_help'),
+            style: TextButton.styleFrom(foregroundColor: green),
+            onPressed: () => showConnectHelp(context, 'connect_bar'),
+            child: const Text('Can\'t connect?'),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Spacer(),
-              Icon(
-                Icons.qr_code_scanner,
-                size: 100,
-                color: currentTheme.primaryColor,
+              _searchCard(theme),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                _errorCard(theme, _error!),
+              ],
+              const SizedBox(height: 20),
+              _outlined(
+                theme,
+                key: const Key('scan_qr'),
+                icon: Icons.qr_code_scanner,
+                label: 'Scan the QR code on your PC',
+                onPressed: _busy ? null : _scanQRCode,
               ),
-              SizedBox(height: 32),
-              Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: ElevatedButton(
-                  onPressed: _scanQRCode,
-                  style: ButtonStyle(
-                      backgroundColor:
-                          WidgetStatePropertyAll(currentTheme.cardColor),
-                      elevation: WidgetStatePropertyAll(4),
-                      shadowColor:
-                          WidgetStatePropertyAll(currentTheme.primaryColor),
-                      shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: BorderSide(
-                              color: currentTheme.primaryColor, width: 2)))),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+              const SizedBox(height: 20),
+              Text('Or type the IP shown on your PC',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                      color: Colors.white, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('ip_field'),
+                      controller: ipController,
+                      enabled: !_busy,
+                      keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true),
+                      textInputAction: TextInputAction.go,
+                      onSubmitted: (_) => _connectManually(),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(
+                            RegExp(r'[0-9a-zA-Z.,:/\- ]')),
+                      ],
+                      decoration: InputDecoration(
+                        hintText: 'e.g. 192.168.1.5',
+                        isDense: true,
+                        border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                        focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: green, width: 2)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    height: 48,
+                    child: FilledButton(
+                      key: const Key('ip_connect'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: green,
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: _busy ? null : _connectManually,
+                      child: const Text('Connect'),
+                    ),
+                  ),
+                ],
+              ),
+              if (_busy) ...[
+                const SizedBox(height: 16),
+                Row(
+                  key: const Key('connecting'),
+                  children: [
+                    SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: green)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text('Connecting to $_connectingTo…',
+                          style: const TextStyle(color: Colors.white70)),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 28),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: green.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: green.withValues(alpha: 0.3)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Icon(Icons.camera_alt,
-                            color: currentTheme.primaryColor),
-                        SizedBox(width: 8),
-                        Text(
-                          "Scan QR Code",
-                          style: TextStyle(
-                              fontSize: 18, color: currentTheme.primaryColor),
+                        Icon(Icons.desktop_windows_outlined,
+                            color: green, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'No PC app yet? Install the free Virtual Mouse app on your Windows PC, then open it.',
+                            style: TextStyle(fontSize: 13, color: green),
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                ),
-              ),
-              SizedBox(height: 16),
-              Text(
-                "OR",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () {
-                  showModalBottomSheet(
-                    context: context,
-                    isScrollControlled: true,
-                    showDragHandle: true,
-                    useSafeArea: true,
-                    builder: (context) => DraggableScrollableSheet(
-                      initialChildSize: 1,
-                      builder: (context, scrollController) => Padding(
-                        padding: const EdgeInsets.all(16.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              "Enter IP",
-                              style: TextStyle(
-                                fontSize: 24,
-                                color: currentTheme.primaryColor,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            SizedBox(height: 8),
-                            Text("Enter IP address shown on desktop app:"),
-                            SizedBox(height: 16),
-                            Wrap(
-                                alignment: WrapAlignment.start,
-                                spacing: Get.width * 0.01,
-                                runSpacing: Get.height * 0.01,
-                                crossAxisAlignment: WrapCrossAlignment.end,
-                                children: [
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 4.0),
-                                    child: SizedBox(
-                                      width: Get.width * 0.25,
-                                      child: TextField(
-                                        controller: ipControllers[0],
-                                        keyboardType: TextInputType.number,
-                                        decoration: InputDecoration(
-                                          focusedBorder: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              borderSide: BorderSide(
-                                                  color:
-                                                      currentTheme.primaryColor,
-                                                  width: 2)),
-                                          border: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10)),
-                                          hintText: "0-255",
-                                        ),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    ".",
-                                    style: TextStyle(
-                                        fontSize: 20,
-                                        color: Colors.grey,
-                                        fontWeight: FontWeight.bold),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 4.0),
-                                    child: SizedBox(
-                                      width: Get.width * 0.25,
-                                      child: TextField(
-                                        controller: ipControllers[1],
-                                        keyboardType: TextInputType.number,
-                                        decoration: InputDecoration(
-                                          focusedBorder: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              borderSide: BorderSide(
-                                                  color:
-                                                      currentTheme.primaryColor,
-                                                  width: 2)),
-                                          border: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10)),
-                                          hintText: "0-255",
-                                        ),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    ".",
-                                    style: TextStyle(
-                                        fontSize: 20,
-                                        color: Colors.grey,
-                                        fontWeight: FontWeight.bold),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 4.0),
-                                    child: SizedBox(
-                                      width: Get.width * 0.25,
-                                      child: TextField(
-                                        controller: ipControllers[2],
-                                        keyboardType: TextInputType.number,
-                                        decoration: InputDecoration(
-                                          focusedBorder: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              borderSide: BorderSide(
-                                                  color:
-                                                      currentTheme.primaryColor,
-                                                  width: 2)),
-                                          border: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10)),
-                                          hintText: "0-255",
-                                        ),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    ".",
-                                    style: TextStyle(
-                                        fontSize: 20,
-                                        color: Colors.grey,
-                                        fontWeight: FontWeight.bold),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 4.0),
-                                    child: SizedBox(
-                                      width: Get.width * 0.25,
-                                      child: TextField(
-                                        controller: ipControllers[3],
-                                        keyboardType: TextInputType.number,
-                                        decoration: InputDecoration(
-                                          focusedBorder: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              borderSide: BorderSide(
-                                                  color:
-                                                      currentTheme.primaryColor,
-                                                  width: 2)),
-                                          border: OutlineInputBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(10)),
-                                          hintText: "0-255",
-                                        ),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                  ),
-                                ]),
-                            SizedBox(height: 16),
-                            ElevatedButton(
-                              style: ButtonStyle(
-                                  backgroundColor: WidgetStatePropertyAll(
-                                      currentTheme.cardColor),
-                                  elevation: WidgetStatePropertyAll(4),
-                                  shadowColor: WidgetStatePropertyAll(
-                                      currentTheme.primaryColor),
-                                  shape: WidgetStatePropertyAll(
-                                      RoundedRectangleBorder(
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          side: BorderSide(
-                                              color: currentTheme.primaryColor,
-                                              width: 2)))),
-                              onPressed: () {
-                                _connectManually();
-                              },
-                              child: Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16.0),
-                                  child: Text(
-                                    "Connect",
-                                    style: TextStyle(
-                                        fontSize: 18,
-                                        color: currentTheme.primaryColor),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-                style: ButtonStyle(
-                    backgroundColor:
-                        WidgetStatePropertyAll(currentTheme.cardColor),
-                    elevation: WidgetStatePropertyAll(4),
-                    shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(
-                            color: currentTheme.primaryColor, width: 1)))),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Text(
-                    "Enter IP Address Manually",
-                    style: TextStyle(
-                      fontSize: 16,
-                      color: currentTheme.primaryColor,
-                    ),
-                  ),
-                ),
-              ),
-              Spacer(),
-              // Network info at bottom
-              Container(
-                padding: EdgeInsets.all(16),
-                margin: EdgeInsets.only(bottom: 16),
-                decoration: BoxDecoration(
-                  color: currentTheme.primaryColor.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: currentTheme.primaryColor.withOpacity(0.3),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.info_outline,
-                      color: currentTheme.primaryColor,
-                      size: 20,
-                    ),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        "Make sure your desktop and mobile are connected to the same WiFi or cellular network",
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: currentTheme.primaryColor,
-                        ),
-                      ),
-                    ),
+                    const SizedBox(height: 6),
+                    const PcAppButtons(from: 'connect'),
                   ],
                 ),
               ),
@@ -452,396 +414,183 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
       ),
     );
   }
+
+  Widget _outlined(ThemeData theme,
+      {required Key key,
+      required IconData icon,
+      required String label,
+      VoidCallback? onPressed}) {
+    final green = theme.primaryColor;
+    return OutlinedButton.icon(
+      key: key,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: green,
+        backgroundColor: theme.cardColor,
+        side: BorderSide(color: green, width: 2),
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      onPressed: onPressed,
+      icon: Icon(icon),
+      label: Text(label, style: const TextStyle(fontSize: 16)),
+    );
+  }
+
+  Widget _searchCard(ThemeData theme) {
+    final green = theme.primaryColor;
+    final body = switch (_search) {
+      SearchState.searching => Row(
+          key: const Key('search_running'),
+          children: [
+            SizedBox(
+                width: 20,
+                height: 20,
+                child:
+                    CircularProgressIndicator(strokeWidth: 2, color: green)),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text('Looking for your PC on this Wi-Fi…',
+                  style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      SearchState.found => Column(
+          key: const Key('search_found'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+                _found.length == 1
+                    ? 'Found your PC'
+                    : 'Found ${_found.length} PCs. Pick the one whose IP matches the PC app.',
+                style: theme.textTheme.titleSmall?.copyWith(
+                    color: Colors.white, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            for (final ip in _found)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Icon(Icons.computer, color: green),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(ip,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 16)),
+                    ),
+                    FilledButton(
+                      key: Key('found_$ip'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: green,
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: _busy
+                          ? null
+                          : () => _connect(
+                              Uri(
+                                  scheme: 'ws',
+                                  host: ip,
+                                  port: pcPort,
+                                  path: '/'),
+                              'found'),
+                      child: const Text('Connect'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      SearchState.none || SearchState.noWifi => Column(
+          key: Key(_search == SearchState.none ? 'search_none' : 'search_no_wifi'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+                (_search == SearchState.none ? noPcFoundMessage : noWifiMessage)
+                    .title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                    color: Colors.white, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(
+                (_search == SearchState.none ? noPcFoundMessage : noWifiMessage)
+                    .body,
+                style: const TextStyle(color: Colors.white70)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  key: const Key('search_again'),
+                  style: TextButton.styleFrom(foregroundColor: green),
+                  onPressed: _discover,
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Search again'),
+                ),
+                if (_search == SearchState.none)
+                  TextButton(
+                    key: const Key('search_help'),
+                    style: TextButton.styleFrom(foregroundColor: green),
+                    onPressed: () => showConnectHelp(context, 'search'),
+                    child: const Text('How to fix'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+    };
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: green.withValues(alpha: 0.5)),
+      ),
+      child: body,
+    );
+  }
+
+  Widget _errorCard(ThemeData theme, ConnectMessage message) {
+    return Container(
+      key: const Key('connect_error'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 8, 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3A1D1D),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.error_outline, color: Color(0xFFFF8A80)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(message.title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                        color: Colors.white, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 34, top: 4, right: 6),
+            child: Text(message.body,
+                style: const TextStyle(color: Colors.white70)),
+          ),
+          if (message.showHelp)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('error_help'),
+                style:
+                    TextButton.styleFrom(foregroundColor: theme.primaryColor),
+                onPressed: () => showConnectHelp(context, 'error'),
+                child: const Text('How to fix'),
+              ),
+            )
+          else
+            const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
 }
-
-// import 'package:flutter/material.dart';
-// import 'package:flutter_easyloading/flutter_easyloading.dart';
-// import 'package:get/get.dart';
-// import 'package:mobile_scanner/mobile_scanner.dart';
-// import 'package:web_socket_channel/web_socket_channel.dart';
-
-// import '../../Controllers/Ads.dart';
-// import '../MainScreen/MainScreen.dart';
-
-// class QRScannerScreen extends StatefulWidget {
-//   const QRScannerScreen({super.key});
-
-//   @override
-//   _QRScannerScreenState createState() => _QRScannerScreenState();
-// }
-
-// class _QRScannerScreenState extends State<QRScannerScreen> {
-//   final List<TextEditingController> ipControllers =
-//       List.generate(4, (_) => TextEditingController());
-//   WebSocketChannel? channel;
-//   final MobileScannerController controller = MobileScannerController();
-//   bool isConnected = false;
-
-//   @override
-//   void initState() {
-//     super.initState();
-//     controller.start();
-//     // controller.detectionSpeed = ;
-//   }
-
-//   @override
-//   void dispose() {
-//     controller.stop();
-//     super.dispose();
-//   }
-
-//   void _onDetect(BarcodeCapture barcodeCapture) async {
-//     final String code = barcodeCapture.barcodes.first.rawValue ?? '---';
-//     print("QR Code Detected: $code");
-    // InterstitialAdManager interstitialAdManager = InterstitialAdManager();
-    // interstitialAdManager.loadAd();
-
-//     // If connection is already attempted, return early
-//     if (isConnected) return;
-
-//     // Show loading indicator
-
-//     try {
-//       EasyLoading.show();
-//       // Attempt to connect to the WebSocket
-//       channel = WebSocketChannel.connect(Uri.parse(code));
-
-//       Get.off(() => MainControlScreen(channel: channel!));
-//       setState(() {
-//         isConnected = true; // Mark connection as successful
-//       });
-//       Future.delayed(Duration(seconds: 2), () {
-//         // interstitialAdManager.showAd(() {
-//         // });
-//       });
-//     } catch (e) {
-//       Get.snackbar("Error", "Invalid QR code or connection failed");
-//     } finally {
-//       EasyLoading.dismiss();
-//     }
-//   }
-
-//   bool isThrottled = false;
-
-//   void _connectManually() async {
-//     if (isThrottled) return;
-//     isThrottled = true;
-//     Future.delayed(Duration(seconds: 2), () {
-//       isThrottled = false;
-//     });
-//     String ipAddress = ipControllers.map((c) => c.text).join('.').trim();
-//     print(ipAddress);
-//     for (int i = 0; i < ipControllers.length; i++) {
-//       if (ipControllers[i].text.isEmpty) {
-//         Get.snackbar("Error", "Please fill all IP address fields");
-//         return;
-//       }
-//     }
-
-//     try {
-//       EasyLoading.show();
-//       channel = WebSocketChannel.connect(Uri.parse("ws://$ipAddress:8080"));
-//       channel!.stream.listen(
-//         (message) {
-//           print("Connection successful: $message");
-//           setState(() {
-//             isConnected = true;
-//           });
-//           Get.off(() => MainControlScreen(channel: channel!));
-//         },
-//       );
-//       Future.delayed(Duration(milliseconds: 1200), () {
-//         if (isConnected == false) {
-//           Get.snackbar("Error", "Invalid IP address or connection failed");
-//         }
-//       });
-//     } catch (e) {
-//       Get.snackbar("Error", "Invalid IP address or connection failed");
-//     } finally {
-//       EasyLoading.dismiss();
-//     }
-//   }
-
-//   @override
-//   Widget build(BuildContext context) {
-//     final currentTheme = Theme.of(context);
-//     return Scaffold(
-//       appBar: AppBar(
-//           iconTheme: IconThemeData(color: currentTheme.primaryColor),
-//           elevation: 0,
-//           backgroundColor: Colors.transparent,
-//           automaticallyImplyLeading: true,
-//           title: Text(
-//             'Scan or Enter IP Manually',
-//             style: TextStyle(
-//                 fontSize: 20,
-//                 color: currentTheme.primaryColor,
-//                 fontWeight: FontWeight.bold),
-//           )),
-//       body: SizedBox(
-//         width: Get.width,
-//         height: Get.height,
-//         child: Column(
-//           children: [
-//             Flexible(
-//               flex: 4,
-//               child: SizedBox(
-//                 height: Get.height,
-//                 child: Stack(
-//                   children: [
-//                     MobileScanner(
-//                       controller: controller,
-//                       onDetect: _onDetect,
-//                     ),
-//                     Positioned(
-//                         top: Get.width * 0.4,
-//                         left: Get.width * 0.2,
-//                         child: Container(
-//                           width: Get.width * 0.6,
-//                           height: Get.height * 0.3,
-//                           decoration: BoxDecoration(
-//                               // boxShadow: [
-//                               //   BoxShadow(
-//                               //       color: currentTheme.primaryColor,
-//                               //       blurRadius: 10),
-//                               // ],
-//                               color: Colors.transparent,
-//                               border: Border.all(
-//                                   color: currentTheme.primaryColor, width: 3),
-//                               borderRadius: BorderRadius.circular(10),
-//                               shape: BoxShape.rectangle),
-//                         ))
-//                   ],
-//                 ),
-//               ),
-//             ),
-//             SizedBox(
-//               width: Get.width,
-//               height: Get.height * 0.1,
-//               child: Padding(
-//                 padding: const EdgeInsets.all(8.0),
-//                 child: ElevatedButton(
-//                   onPressed: () {
-//                     showModalBottomSheet(
-//                       context: context,
-//                       isScrollControlled: true,
-//                       showDragHandle: true,
-//                       useSafeArea: true,
-//                       // barrierColor: currentTheme.primaryColor,
-//                       builder: (context) => DraggableScrollableSheet(
-//                         initialChildSize: 1,
-//                         // minChildSize: 0.7,
-//                         // maxChildSize: 0.7,
-//                         builder: (context, scrollController) => Padding(
-//                           padding: const EdgeInsets.all(16.0),
-//                           child: Column(
-//                             crossAxisAlignment: CrossAxisAlignment.start,
-//                             children: [
-//                               Text(
-//                                 "Enter IP",
-//                                 style: TextStyle(
-//                                   fontSize: 24,
-//                                   color: currentTheme.primaryColor,
-//                                   fontWeight: FontWeight.bold,
-//                                 ),
-//                               ),
-//                               SizedBox(height: 8),
-//                               Text("Enter IP address shown on desktop app:"),
-//                               SizedBox(height: 16),
-//                               Wrap(
-//                                   alignment: WrapAlignment.start,
-//                                   spacing: Get.width * 0.01,
-//                                   runSpacing: Get.height * 0.01,
-//                                   crossAxisAlignment: WrapCrossAlignment.end,
-//                                   // mainAxisAlignment:
-//                                   //     MainAxisAlignment.spaceBetween,
-//                                   children: [
-//                                     Padding(
-//                                       padding: const EdgeInsets.symmetric(
-//                                           horizontal: 4.0),
-//                                       child: SizedBox(
-//                                         width: Get.width * 0.25,
-//                                         child: TextField(
-//                                           controller: ipControllers[0],
-//                                           keyboardType: TextInputType.number,
-//                                           decoration: InputDecoration(
-//                                             focusedBorder: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10),
-//                                                 borderSide: BorderSide(
-//                                                     color: currentTheme
-//                                                         .primaryColor,
-//                                                     width: 2)),
-//                                             border: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10)),
-//                                             hintText: "0-255",
-//                                           ),
-//                                           textAlign: TextAlign.center,
-//                                           // maxLength: 3,
-//                                         ),
-//                                       ),
-//                                     ),
-//                                     Text(
-//                                       ".",
-//                                       style: TextStyle(
-//                                           fontSize: 20,
-//                                           color: Colors.grey,
-//                                           fontWeight: FontWeight.bold),
-//                                     ),
-//                                     Padding(
-//                                       padding: const EdgeInsets.symmetric(
-//                                           horizontal: 4.0),
-//                                       child: SizedBox(
-//                                         width: Get.width * 0.25,
-//                                         child: TextField(
-//                                           controller: ipControllers[1],
-//                                           keyboardType: TextInputType.number,
-//                                           decoration: InputDecoration(
-//                                             focusedBorder: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10),
-//                                                 borderSide: BorderSide(
-//                                                     color: currentTheme
-//                                                         .primaryColor,
-//                                                     width: 2)),
-//                                             border: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10)),
-//                                             hintText: "0-255",
-//                                           ),
-//                                           textAlign: TextAlign.center,
-//                                           // maxLength: 3,
-//                                         ),
-//                                       ),
-//                                     ),
-//                                     Text(
-//                                       ".",
-//                                       style: TextStyle(
-//                                           fontSize: 20,
-//                                           color: Colors.grey,
-//                                           fontWeight: FontWeight.bold),
-//                                     ),
-//                                     Padding(
-//                                       padding: const EdgeInsets.symmetric(
-//                                           horizontal: 4.0),
-//                                       child: SizedBox(
-//                                         width: Get.width * 0.25,
-//                                         child: TextField(
-//                                           controller: ipControllers[2],
-//                                           keyboardType: TextInputType.number,
-//                                           decoration: InputDecoration(
-//                                             focusedBorder: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10),
-//                                                 borderSide: BorderSide(
-//                                                     color: currentTheme
-//                                                         .primaryColor,
-//                                                     width: 2)),
-//                                             border: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10)),
-//                                             hintText: "0-255",
-//                                           ),
-//                                           textAlign: TextAlign.center,
-//                                           // maxLength: 3,
-//                                         ),
-//                                       ),
-//                                     ),
-//                                     Text(
-//                                       ".",
-//                                       style: TextStyle(
-//                                           fontSize: 20,
-//                                           color: Colors.grey,
-//                                           fontWeight: FontWeight.bold),
-//                                     ),
-//                                     Padding(
-//                                       padding: const EdgeInsets.symmetric(
-//                                           horizontal: 4.0),
-//                                       child: SizedBox(
-//                                         width: Get.width * 0.25,
-//                                         child: TextField(
-//                                           controller: ipControllers[3],
-//                                           keyboardType: TextInputType.number,
-//                                           decoration: InputDecoration(
-//                                             focusedBorder: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10),
-//                                                 borderSide: BorderSide(
-//                                                     color: currentTheme
-//                                                         .primaryColor,
-//                                                     width: 2)),
-//                                             border: OutlineInputBorder(
-//                                                 borderRadius:
-//                                                     BorderRadius.circular(10)),
-//                                             hintText: "0-255",
-//                                           ),
-//                                           textAlign: TextAlign.center,
-//                                           // maxLength: 3,
-//                                         ),
-//                                       ),
-//                                     ),
-//                                   ]),
-//                               SizedBox(height: 16),
-//                               ElevatedButton(
-//                                 style: ButtonStyle(
-//                                     backgroundColor: WidgetStatePropertyAll(
-//                                         currentTheme.cardColor),
-//                                     elevation: WidgetStatePropertyAll(4),
-//                                     shadowColor: WidgetStatePropertyAll(
-//                                         currentTheme.primaryColor),
-//                                     shape: WidgetStatePropertyAll(
-//                                         RoundedRectangleBorder(
-//                                             borderRadius:
-//                                                 BorderRadius.circular(10),
-//                                             side: BorderSide(
-//                                                 color:
-//                                                     currentTheme.primaryColor,
-//                                                 width: 2)))),
-//                                 onPressed: () {
-//                                   _connectManually();
-//                                 },
-//                                 child: Center(
-//                                   child: Padding(
-//                                     padding: const EdgeInsets.all(16.0),
-//                                     child: Text(
-//                                       "Connect",
-//                                       style: TextStyle(
-//                                           fontSize: 18,
-//                                           color: currentTheme.primaryColor),
-//                                     ),
-//                                   ),
-//                                 ),
-//                               ),
-//                             ],
-//                           ),
-//                         ),
-//                       ),
-//                     );
-//                   },
-//                   style: ButtonStyle(
-//                       backgroundColor:
-//                           WidgetStatePropertyAll(currentTheme.cardColor),
-//                       elevation: WidgetStatePropertyAll(4),
-//                       // shadowColor:
-//                       //     WidgetStatePropertyAll(currentTheme.primaryColor),
-//                       shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-//                           borderRadius: BorderRadius.circular(10),
-//                           side: BorderSide(
-//                               color: currentTheme.primaryColor, width: 1)))),
-//                   child: Text(
-//                     "Or Enter Ip Address",
-//                     style: TextStyle(
-//                       fontSize: 16,
-//                       color: currentTheme.primaryColor,
-//                     ),
-//                   ),
-//                 ),
-//               ),
-//             )
-//           ],
-//         ),
-//       ),
-//     );
-//   }
-// }

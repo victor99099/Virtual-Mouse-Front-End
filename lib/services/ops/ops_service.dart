@@ -375,7 +375,10 @@ class OpsService {
 }
 
 class Ops {
+  static void Function(String name, Map<String, dynamic>? props)? onTrack;
+
   static Future<void> track(String name, [Map<String, dynamic>? props]) async {
+    onTrack?.call(name, props);
     final s = OpsService.instance;
     if (s == null) return;
     await s.track(name, props);
